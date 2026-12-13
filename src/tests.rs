@@ -460,4 +460,60 @@ mod unit_tests {
         let result = codec.decode(&mut buf).unwrap();
         assert!(matches!(result, Some(MqttPacket::Publish(_))));
     }
+
+    #[test]
+    fn test_connack_v5_skips_unmodeled_valid_properties() {
+        let mut props_wire = BytesMut::new();
+        // Unmodeled valid v5 CONNACK properties + modeled ones mixed together:
+        props_wire.extend_from_slice(&[0x21, 0x00, 0x10]); // Receive Maximum = 16
+        props_wire.extend_from_slice(&[0x13, 0x00, 0x3C]); // Server Keep Alive = 60
+        props_wire.extend_from_slice(&[0x11, 0x00, 0x00, 0x00, 0x78]); // Session Expiry = 120
+        props_wire.extend_from_slice(&[0x28, 0x01]); // Wildcard Subscription Available = 1
+        props_wire.extend_from_slice(&[0x26, 0x00, 0x01, b'k', 0x00, 0x01, b'v']); // UserProperty
+        props_wire.extend_from_slice(&[0x1C, 0x00, 0x04, b'r', b'e', b'f', b'1']); // Server Ref
+                                                                                   // Modeled properties:
+        props_wire.extend_from_slice(&[0x24, 0x01]); // Maximum QoS = 1
+        props_wire.extend_from_slice(&[0x22, 0x00, 0x20]); // Topic Alias Maximum = 32
+
+        let mut wire = BytesMut::new();
+        wire.extend_from_slice(&[0x20]);
+        let rem_len = 2 + 1 + props_wire.len() as u32;
+        write_var_int(rem_len, &mut wire).unwrap();
+        wire.extend_from_slice(&[0x00, 0x00]); // ack flags, return_code=0
+        write_var_int(props_wire.len() as u32, &mut wire).unwrap();
+        wire.extend_from_slice(&props_wire);
+
+        let mut codec = MqttCodec::new();
+        codec.protocol_level = ProtocolLevel::V5;
+        match codec.decode(&mut wire).unwrap() {
+            Some(MqttPacket::ConnAck(ack)) => {
+                assert_eq!(ack.return_code, 0);
+                assert_eq!(ack.properties.maximum_qos, Some(1));
+                assert_eq!(ack.properties.topic_alias_maximum, Some(32));
+            }
+            other => panic!("Expected ConnAck, got {:?}", other),
+        }
+
+        // Genuinely unknown property ID (0x7F) must still fail
+        let mut bad_wire = BytesMut::from(&[0x20, 0x05, 0x00, 0x00, 0x02, 0x7F, 0x00][..]);
+        assert!(matches!(
+            codec.decode(&mut bad_wire),
+            Err(MqttError::MalformedPacket(_))
+        ));
+    }
+
+    #[test]
+    fn test_v5_unsuback_empty_reason_codes_rejected() {
+        let mut codec = MqttCodec::new();
+        codec.protocol_level = ProtocolLevel::V5;
+        let mut out = BytesMut::new();
+        let res = codec.encode(
+            MqttPacket::UnsubAck(UnsubAck {
+                packet_id: 1,
+                reason_codes: Vec::new(),
+            }),
+            &mut out,
+        );
+        assert!(matches!(res, Err(MqttError::MalformedPacket(_))));
+    }
 }

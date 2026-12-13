@@ -9,6 +9,7 @@ repository = "https://github.com/danube-messaging/mqtt-frame"
 documentation = "https://docs.rs/mqtt-frame"
 readme = "README.md"
 license = "Apache-2.0"
+exclude = [".github/", "scripts/", "AGENTS.md"]
 
 [dependencies]
 bytes = "1.11"

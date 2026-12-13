@@ -34,6 +34,10 @@ impl Default for MqttCodec {
 }
 
 impl MqttCodec {
+    /// Creates a codec with no maximum packet size limit.
+    ///
+    /// For untrusted network connections, prefer [`MqttCodec::with_max_packet_size`]
+    /// so a 5-byte fixed header cannot trigger up to 256 MiB of buffer reservation.
     pub fn new() -> Self {
         Self {
             protocol_level: ProtocolLevel::V311,
@@ -592,6 +596,11 @@ impl Encoder<MqttPacket> for MqttCodec {
             MqttPacket::UnsubAck(unsuback) => {
                 dst.put_u8(0xB0);
                 if self.protocol_level == ProtocolLevel::V5 {
+                    if unsuback.reason_codes.is_empty() {
+                        return Err(MqttError::MalformedPacket(
+                            "MQTT v5 UNSUBACK requires at least one reason code",
+                        ));
+                    }
                     let remaining_len = 2 + 1 + unsuback.reason_codes.len() as u32;
                     write_var_int(remaining_len, dst)?;
                     dst.put_u16(unsuback.packet_id);
@@ -706,6 +715,34 @@ fn parse_connack_properties(
                 props.retain_available = Some(b == 1);
             }
             0x27 => props.maximum_packet_size = Some(read_u32(&mut sub)?),
+            // Valid MQTT v5.0 CONNACK properties not modeled in ConnAckProperties: parse & skip safely.
+            0x11 => {
+                let _ = read_u32(&mut sub)?; // Session Expiry Interval
+            }
+            0x13 => {
+                let _ = read_u16(&mut sub)?; // Server Keep Alive
+            }
+            0x15 | 0x1A | 0x1C => {
+                let _ = read_mqtt_string(&mut sub)?; // Auth Method / Response Info / Server Ref
+            }
+            0x16 => {
+                let _ = read_binary_data(&mut sub)?; // Authentication Data
+            }
+            0x21 => {
+                let _ = read_u16(&mut sub)?; // Receive Maximum
+            }
+            0x26 => {
+                let _ = read_mqtt_string(&mut sub)?; // User Property key
+                let _ = read_mqtt_string(&mut sub)?; // User Property value
+            }
+            0x28..=0x2A => {
+                let b = read_u8(&mut sub)?; // Wildcard / Sub ID / Shared Sub Available
+                if b > 1 {
+                    return Err(MqttError::MalformedPacket(
+                        "Invalid boolean CONNACK property value",
+                    ));
+                }
+            }
             _ => return Err(MqttError::MalformedPacket("Unknown property identifier")),
         }
     }
