@@ -515,5 +515,47 @@ mod unit_tests {
             &mut out,
         );
         assert!(matches!(res, Err(MqttError::MalformedPacket(_))));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn test_failed_encode_leaves_buffer_untouched() {
+        let mut codec = MqttCodec::new();
+        codec.protocol_level = ProtocolLevel::V5;
+
+        let sentinel = [0xAAu8, 0xBB];
+        let cases = vec![
+            // Empty v5 UNSUBACK
+            MqttPacket::UnsubAck(UnsubAck {
+                packet_id: 1,
+                reason_codes: Vec::new(),
+            }),
+            // Invalid CONNACK maximum_qos > 1
+            MqttPacket::ConnAck(
+                ConnAck::new(false, 0x00)
+                    .with_properties(ConnAckProperties::new().with_maximum_qos(2)),
+            ),
+            // Invalid CONNACK maximum_packet_size == 0
+            MqttPacket::ConnAck(
+                ConnAck::new(false, 0x00)
+                    .with_properties(ConnAckProperties::new().with_maximum_packet_size(0)),
+            ),
+            // Unsupported client packet encode
+            MqttPacket::Publish(crate::packet::Publish {
+                dup: false,
+                qos: 0,
+                retain: false,
+                topic: "t".into(),
+                packet_id: None,
+                properties: Vec::new(),
+                payload: bytes::Bytes::from_static(b"hi"),
+            }),
+        ];
+
+        for pkt in cases {
+            let mut out = BytesMut::from(&sentinel[..]);
+            assert!(codec.encode(pkt, &mut out).is_err());
+            assert_eq!(&out[..], &sentinel[..]);
+        }
     }
 }

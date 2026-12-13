@@ -513,6 +513,17 @@ impl Encoder<MqttPacket> for MqttCodec {
     type Error = MqttError;
 
     fn encode(&mut self, item: MqttPacket, dst: &mut BytesMut) -> Result<(), Self::Error> {
+        let start = dst.len();
+        if let Err(err) = self.encode_inner(item, dst) {
+            dst.truncate(start);
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+impl MqttCodec {
+    fn encode_inner(&mut self, item: MqttPacket, dst: &mut BytesMut) -> Result<(), MqttError> {
         match item {
             MqttPacket::ConnAck(connack) => {
                 dst.put_u8(0x20); // Type 2 (CONNACK)
