@@ -55,7 +55,7 @@ def test_v311():
     def on_subscribe(c, userdata, mid, granted_qos, properties=None):
         suback_codes.extend(granted_qos)
 
-    def on_unsubscribe(c, userdata, mid, properties=None, reason_codes=None):
+    def on_unsubscribe(c, userdata, mid, reason_codes=None, properties=None):
         unsubacked.set()
 
     client.on_connect = on_connect
@@ -118,7 +118,7 @@ def test_v5():
     def on_subscribe(c, userdata, mid, reason_codes, properties=None):
         suback_reasons.extend([getattr(r, "value", r) for r in reason_codes])
 
-    def on_unsubscribe(c, userdata, mid, properties=None, reason_codes=None):
+    def on_unsubscribe(c, userdata, mid, reason_codes=None, properties=None):
         if reason_codes:
             unsuback_reasons.extend([getattr(r, "value", r) for r in reason_codes])
         else:
