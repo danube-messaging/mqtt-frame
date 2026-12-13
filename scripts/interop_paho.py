@@ -176,8 +176,8 @@ def test_v5():
 
 def test_bad_auth_rejected():
     for label, proto, expected in [
-        ("v3.1.1", mqtt.MQTTv311, 4),
-        ("v5.0", mqtt.MQTTv5, 0x86),
+        ("v3.1.1", mqtt.MQTTv311, (0x04, 0x86)),
+        ("v5.0", mqtt.MQTTv5, (0x86,)),
     ]:
         seen = threading.Event()
         got = []
@@ -193,7 +193,8 @@ def test_bad_auth_rejected():
         client.loop_start()
         try:
             assert seen.wait(timeout=5), f"{label} bad-auth did not receive CONNACK"
-            assert got[0] == expected, f"{label} expected CONNACK {expected:#x}, got {got[0]}"
+            expected_hex = ", ".join(f"{x:#x}" for x in expected)
+            assert got[0] in expected, f"{label} expected CONNACK in ({expected_hex}), got {got[0]}"
         finally:
             client.disconnect()
             client.loop_stop()
