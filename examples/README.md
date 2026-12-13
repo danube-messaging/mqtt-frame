@@ -73,3 +73,4 @@ python3 scripts/interop_paho.py
 | `MQTT_REQUIRE_USER` | unset | Required `CONNECT` username (optional) |
 | `MQTT_REQUIRE_PASS` | unset | Required `CONNECT` password (optional) |
 | `MQTT_REJECT_TOPIC` | `bad/payload` | Topic that triggers v5 `PUBACK 0x99` |
+
