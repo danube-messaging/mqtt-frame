@@ -1,29 +1,21 @@
 [package]
 name = "mqtt-frame"
-version = "0.1.5"
+version = "0.2.0"
 edition = "2021"
 description = "A lightweight, Sans-I/O MQTT v3.1.1 and v5.0 protocol codec and parser for Danube."
 keywords = ["mqtt", "codec", "tokio-util", "parser", "iot"]
 authors = ["Dan Rusei <dan.rusei@gmail.com>"]
-repository = "https://github.com/danube-messaging/danube"
+repository = "https://github.com/danube-messaging/mqtt-frame"
 documentation = "https://docs.rs/mqtt-frame"
 readme = "README.md"
 license = "Apache-2.0"
 
 [dependencies]
-bytes = { version = "1.11" }
+bytes = "1.11"
 tokio-util = { version = "0.7", features = ["codec"] }
 thiserror = "2.0"
-tracing = "0.1.44"
-
-# Optional: if we want to serialize packets for logging/debugging
-serde = { version = "1.0", features = ["derive"], optional = true }
-
-[features]
-default = []
-serde-support = ["serde"]
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal"] }
 rumqttc = "0.24"
 futures = "0.3"

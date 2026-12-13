@@ -1,40 +1,92 @@
 name: Rust CI
 
 on:
+  push:
+    branches: [ "main" ]
   pull_request:
     branches: [ "main", "master" ]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
+  rust:
+    name: Format, Clippy & Tests
     runs-on: ubuntu-latest
 
     steps:
-    - uses: actions/checkout@v4
-    
-    - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        components: clippy, rustfmt
-        
-    - name: Cache cargo registry
-      uses: actions/cache@v3
-      with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          target
-        key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-cargo-
+      - uses: actions/checkout@v4
 
-    - name: Check Formatting
-      run: cargo fmt -- --check
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
 
-    - name: Run Clippy
-      run: cargo clippy -- -D warnings
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
 
-    - name: Run Tests
-      run: cargo test --verbose
+      - name: Check Formatting
+        run: cargo fmt -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run Tests
+        run: cargo test --all-targets --verbose
+
+  interop:
+    name: MQTT Client Interop (mosquitto & paho-mqtt)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Mosquitto CLI & Paho MQTT
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mosquitto-clients netcat-openbsd
+          pip install "paho-mqtt>=2.0"
+
+      - name: Build echo_gateway example
+        run: cargo build --example echo_gateway
+
+      - name: Run interop suite
+        run: |
+          MQTT_LISTEN=127.0.0.1:18830 \
+          MQTT_REQUIRE_USER=danube \
+          MQTT_REQUIRE_PASS=secret \
+          ./target/debug/examples/echo_gateway > gateway.log 2>&1 &
+          GW_PID=$!
+          trap 'kill $GW_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 20); do
+            if nc -z 127.0.0.1 18830 2>/dev/null; then
+              echo "echo_gateway ready"
+              break
+            fi
+            sleep 0.25
+          done
+
+          # 1. Python paho-mqtt (v3.1.1, v5.0 + ConnAckProperties + PUBACK 0x99 + SUBACK 0x80 + bad auth)
+          python3 scripts/interop_paho.py
+
+          # 2. mosquitto_pub (v3.1.1 & v5.0 with credentials, Last Will, and v5 properties)
+          mosquitto_pub -h 127.0.0.1 -p 18830 -V 311 -u danube -P secret -q 1 \
+            --will-topic "devices/mosq3/lwt" --will-payload "offline" --will-qos 1 \
+            -t "sensors/mosq/v311" -m '{"ok":true}'
+
+          mosquitto_pub -h 127.0.0.1 -p 18830 -V 5 -u danube -P secret -q 1 \
+            --will-topic "devices/mosq5/lwt" --will-payload "offline" --will-qos 1 \
+            -D publish user-property site plant-7 \
+            -t "sensors/mosq/v5" -m '{"ok":true}'
+
+      - name: Dump gateway log on failure
+        if: failure()
+        run: cat gateway.log || true

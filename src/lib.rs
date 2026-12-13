@@ -5,6 +5,6 @@ pub mod utils;
 
 pub use codec::MqttCodec;
 pub use error::MqttError;
-pub use packet::{MqttPacket, Property, ProtocolLevel};
+pub use packet::{ConnAckProperties, Disconnect, LastWill, MqttPacket, Property, ProtocolLevel};
 
 mod tests;

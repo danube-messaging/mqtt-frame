@@ -1,49 +1,79 @@
-# MQTT Frame
+# mqtt-frame
 
-`mqtt-frame` is a lightweight, zero-copy, "Sans-I/O" MQTT v3.1.1 and v5.0 protocol codec and parser.
+`mqtt-frame` is a lightweight, zero-copy, Sans-I/O MQTT v3.1.1 and v5.0 protocol codec (`Decoder` / `Encoder`) built on `tokio_util::codec` and `bytes`.
 
-## Features
+## Scope & Relationship to Danube
 
-- **Sans-I/O Architecture**: The library focuses entirely on framing and parsing MQTT packets over a byte stream.
-- **Tokio & Bytes Native**: Built directly on top of `tokio_util::codec::Decoder` and the `bytes` crate. It heavily utilizes `BytesMut::split_to().freeze()` to guarantee **zero-copy slicing** of payloads directly from the TCP network buffer.
-- **Dual Protocol Support**: Natively supports both **MQTT 3.1.1** and **MQTT 5.0**. 
-- **V5 Properties Extraction**: Securely extracts MQTT v5.0 Properties (like `MessageExpiryInterval`, `ContentType`, `UserProperty`) into a strongly typed `Property` enum.
+`mqtt-frame` is built primarily to power [Danube](https://github.com/danube-messaging/danube)'s **MQTT Ingest Gateway** (`danube-edge`).
+
+Because Danube acts as a telemetry ingestion gateway rather than a general-purpose pub/sub MQTT broker, the crate intentionally prioritizes **server-side ingest**:
+
+* **In scope**:
+  * Zero-panic, bounds-checked decoding of untrusted client traffic (MQTT v3.1.1 and v5.0).
+  * Zero-copy payload slicing (`BytesMut::split_to().freeze()`).
+  * Pre-allocation `max_packet_size` protection.
+  * Full `CONNECT` parsing (credentials/JWTs, Last Will & Testament, MQTT v5 properties).
+  * `PUBLISH` (QoS 0/1/2 header parsing, v5 properties), `PINGREQ`/`PINGRESP`, `DISCONNECT` (with v5 reason codes).
+  * `CONNACK` with MQTT v5 capability advertisement (`ConnAckProperties`: `MaximumQoS`, `RetainAvailable`, `MaximumPacketSize`, `TopicAliasMaximum`, `AssignedClientIdentifier`, `ReasonString`).
+  * `PUBACK` (with v5 reason codes such as `0x99` Payload Format Invalid), `SUBACK` (`0x80` rejection), and `UNSUBACK` (with v5 reason codes).
+* **Intentionally out of scope right now**:
+  * Outbound `PUBLISH` / client-side `CONNECT` & `SUBSCRIBE` encoders (not needed by an ingest gateway).
+  * MQTT v5 subscription options (`NoLocal`, `RetainAsPublished`, `RetainHandling`) — `SUBSCRIBE` and `UNSUBSCRIBE` skip v5 properties safely so the gateway can reject subscriptions cleanly without panicking or desynchronizing the stream.
+  * MQTT v5 QoS 2 reason codes on `PUBREC` / `PUBREL` / `PUBCOMP`.
+
+You are welcome to fork this crate and build a full MQTT broker or client SDK on top of it. Contributions that add features Danube does not use are also welcome, **provided they stay optional or isolated, keep dependencies minimal, and do not degrade performance or correctness for Danube's ingest path**.
 
 ## Usage
 
-Because `mqtt-frame` is built on `tokio_util::codec`, using it with Tokio's TCP streams is straightforward:
-
 ```rust
-use mqtt_frame::MqttCodec;
+use futures::{SinkExt, StreamExt};
+use mqtt_frame::packet::{ConnAck, PubAck};
+use mqtt_frame::{ConnAckProperties, MqttCodec, MqttPacket, ProtocolLevel};
 use tokio::net::TcpListener;
 use tokio_util::codec::Framed;
-use futures::StreamExt;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("0.0.0.0:1883").await?;
-    println!("MQTT Broker listening on port 1883...");
 
     loop {
         let (socket, _) = listener.accept().await?;
-        
         tokio::spawn(async move {
-            // Wrap the raw TCP socket in our Codec
-            // The codec defaults to V311, and will self-update to V5 
-            // if the client connects using the MQTT 5.0 protocol level.
-            let mut framed = Framed::new(socket, MqttCodec::new());
+            let mut framed = Framed::new(socket, MqttCodec::with_max_packet_size(262_144));
 
-            // Process packets synchronously as they arrive
             while let Some(result) = framed.next().await {
                 match result {
-                    Ok(packet) => {
-                        println!("Received packet: {:?}", packet);
-                        // Implement your protocol bridge and session logic here
+                    Ok(MqttPacket::Connect(connect)) => {
+                        let mut ack = ConnAck::new(false, 0x00);
+                        if connect.protocol_level == ProtocolLevel::V5 {
+                            ack = ack.with_properties(
+                                ConnAckProperties::new()
+                                    .with_maximum_qos(1)
+                                    .with_retain_available(false)
+                                    .with_maximum_packet_size(262_144),
+                            );
+                        }
+                        if framed.send(MqttPacket::ConnAck(ack)).await.is_err() {
+                            break;
+                        }
                     }
-                    Err(e) => {
-                        eprintln!("Protocol Error: {:?}", e);
-                        break;
+                    Ok(MqttPacket::Publish(publish)) => {
+                        if publish.qos == 1 {
+                            if let Some(pid) = publish.packet_id {
+                                let _ = framed
+                                    .send(MqttPacket::PubAck(PubAck {
+                                        packet_id: pid,
+                                        reason_code: None,
+                                    }))
+                                    .await;
+                            }
+                        }
                     }
+                    Ok(MqttPacket::PingReq) => {
+                        let _ = framed.send(MqttPacket::PingResp).await;
+                    }
+                    Ok(MqttPacket::Disconnect(_)) | Err(_) => break,
+                    Ok(_) => {}
                 }
             }
         });
@@ -51,17 +81,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-## Supported Packets
+## Testing & Interoperability
 
-The parser fully implements the 14 standard packets required by the OASIS MQTT standard:
+```bash
+cargo fmt -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+```
 
-- `CONNECT` / `CONNACK`
-- `PUBLISH` / `PUBACK` / `PUBREC` / `PUBREL` / `PUBCOMP`
-- `SUBSCRIBE` / `SUBACK`
-- `UNSUBSCRIBE` / `UNSUBACK`
-- `PINGREQ` / `PINGRESP`
-- `DISCONNECT`
+You can also run the reference ingest gateway example and test against real `mosquitto_pub` or Python `paho-mqtt` clients:
+
+```bash
+# Terminal 1
+MQTT_REQUIRE_USER=danube MQTT_REQUIRE_PASS=secret cargo run --example echo_gateway
+
+# Terminal 2
+python3 scripts/interop_paho.py
+mosquitto_pub -h 127.0.0.1 -p 18830 -V 5 -u danube -P secret -q 1 -t "test/t1" -m "hello"
+```
 
 ## License
 
-This project is licensed under the Apache License, Version 2.0.
+Licensed under the [Apache License, Version 2.0](LICENSE).
