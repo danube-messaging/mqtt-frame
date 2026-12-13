@@ -93,6 +93,10 @@ async fn handle_connection(
     };
 
     if !user_ok || !pass_ok {
+        eprintln!(
+            "CONNECT rejected client_id={:?} user={:?} ({:?})",
+            connect.client_id, connect.username, connect.protocol_level
+        );
         let code = match connect.protocol_level {
             ProtocolLevel::V311 => 0x04, // Bad user name or password
             ProtocolLevel::V5 => 0x86,   // Bad User Name or Password
@@ -124,6 +128,12 @@ async fn handle_connection(
     }
 
     framed.send(MqttPacket::ConnAck(connack)).await?;
+    println!(
+        "CONNECT client_id={:?} ({:?}) will={}",
+        connect.client_id,
+        connect.protocol_level,
+        connect.will.is_some()
+    );
 
     let mut last_will = connect.will;
     let mut clean_disconnect = false;
@@ -144,6 +154,13 @@ async fn handle_connection(
 
         match packet {
             MqttPacket::Publish(p) => {
+                println!(
+                    "PUBLISH topic={:?} qos={} bytes={} props={}",
+                    p.topic,
+                    p.qos,
+                    p.payload.len(),
+                    p.properties.len()
+                );
                 if p.qos == 1 {
                     if let Some(pid) = p.packet_id {
                         let reason_code = if connect.protocol_level == ProtocolLevel::V5 {
